@@ -1,0 +1,619 @@
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from scipy.linalg import eig, eigvals
+from scipy.optimize import fsolve
+import pandas as pd
+from dataclasses import dataclass
+from typing import List, Tuple, Dict, Optional
+import plotly.graph_objects as go
+import plotly.express as px
+from plotly.subplots import make_subplots
+import warnings
+warnings.filterwarnings('ignore')
+
+@dataclass
+class PopulationGroup:
+    """Representa un grupo poblacional específico"""
+    name: str
+    initial_population: float
+    birth_rate: float
+    death_rate: float
+    migration_rate: float = 0.0
+    age_range: Tuple[int, int] = (0, 100)
+
+class UrbanPopulationModel:
+    """
+    Modelo de dinámica poblacional urbana usando transformaciones lineales
+    """
+    
+    def __init__(self, groups: List[PopulationGroup], zones: int = 3):
+        self.groups = groups
+        self.zones = zones
+        self.n_groups = len(groups)
+        self.dimension = self.n_groups * self.zones
+        
+        # Matrices del sistema
+        self.transition_matrix = None
+        self.migration_matrix = None
+        self.leslie_matrix = None
+        
+        # Resultados del análisis
+        self.eigenvalues = None
+        self.eigenvectors = None
+        self.stable_distribution = None
+        self.growth_rate = None
+        
+        self._build_matrices()
+    
+    def _build_matrices(self):
+        """Construye las matrices de transición del modelo"""
+        
+        # Matriz de Leslie para estructura por edades
+        self.leslie_matrix = self._build_leslie_matrix()
+        
+        # Matriz de migración entre zonas
+        self.migration_matrix = self._build_migration_matrix()
+        
+        # Matriz de transición completa
+        self.transition_matrix = self._build_transition_matrix()
+    
+    def _build_leslie_matrix(self) -> np.ndarray:
+        """
+        Construye la matriz de Leslie para modelar la estructura por edades
+        """
+        n = self.n_groups
+        L = np.zeros((n, n))
+        
+        # Primera fila: tasas de fertilidad
+        for i, group in enumerate(self.groups):
+            if 15 <= group.age_range[0] <= 45:  # Edad reproductiva
+                L[0, i] = group.birth_rate
+        
+        # Subdiagonal: tasas de supervivencia
+        for i in range(n - 1):
+            survival_rate = 1 - self.groups[i].death_rate
+            L[i + 1, i] = survival_rate
+        
+        return L
+    
+    def _build_migration_matrix(self) -> np.ndarray:
+        """
+        Construye la matriz de migración entre zonas urbanas
+        """
+        z = self.zones
+        M = np.zeros((z, z))
+        
+        # Modelo de migración centro-periferia
+        migration_rates = [0.05, 0.03, 0.02]  # Centro, intermedio, periferia
+        
+        for i in range(z):
+            for j in range(z):
+                if i != j:
+                    # Migración proporcional a la distancia
+                    distance_factor = 1 / (abs(i - j) + 1)
+                    M[i, j] = migration_rates[min(i, j)] * distance_factor
+                else:
+                    # Retención en la misma zona
+                    M[i, j] = 1 - sum(migration_rates[k] for k in range(z) if k != i)
+        
+        return M
+    
+    def _build_transition_matrix(self) -> np.ndarray:
+        """
+        Construye la matriz de transición completa del sistema
+        """
+        # Producto de Kronecker para combinar estructura por edades y zonas
+        A = np.kron(self.migration_matrix, self.leslie_matrix)
+        
+        # Agregar efectos de densidad poblacional (no linealidad simplificada)
+        density_factor = 0.95  # Factor de reducción por densidad
+        A = A * density_factor
+        
+        return A
+    
+    def analyze_eigenvalues(self) -> Dict:
+        """
+        Calcula y analiza los valores y vectores propios del sistema
+        """
+        self.eigenvalues, self.eigenvectors = eig(self.transition_matrix)
+        
+        # Ordenar por valor absoluto (descendente)
+        idx = np.argsort(np.abs(self.eigenvalues))[::-1]
+        self.eigenvalues = self.eigenvalues[idx]
+        self.eigenvectors = self.eigenvectors[:, idx]
+        
+        # Eigenvalor dominante (tasa de crecimiento)
+        dominant_eigenvalue = self.eigenvalues[0]
+        self.growth_rate = np.real(dominant_eigenvalue) - 1
+        
+        # Vector propio estable (distribución estable)
+        stable_eigenvector = np.real(self.eigenvectors[:, 0])
+        self.stable_distribution = stable_eigenvector / np.sum(stable_eigenvector)
+        
+        # Análisis de estabilidad
+        stability_analysis = self._analyze_stability()
+        
+        return {
+            'eigenvalues': self.eigenvalues,
+            'eigenvectors': self.eigenvectors,
+            'dominant_eigenvalue': dominant_eigenvalue,
+            'growth_rate': self.growth_rate,
+            'stable_distribution': self.stable_distribution,
+            'stability': stability_analysis
+        }
+    
+    def _analyze_stability(self) -> Dict:
+        """
+        Analiza la estabilidad del sistema basado en los eigenvalores
+        """
+        dominant = np.abs(self.eigenvalues[0])
+        
+        if dominant > 1:
+            stability_type = "Crecimiento exponencial"
+            long_term_behavior = "La población crece indefinidamente"
+        elif dominant == 1:
+            stability_type = "Equilibrio estable"
+            long_term_behavior = "La población se mantiene constante"
+        else:
+            stability_type = "Decrecimiento exponencial"
+            long_term_behavior = "La población decrece hacia extinción"
+        
+        # Detectar comportamiento oscilatorio
+        complex_eigenvalues = [ev for ev in self.eigenvalues if np.imag(ev) != 0]
+        has_oscillations = len(complex_eigenvalues) > 0
+        
+        return {
+            'type': stability_type,
+            'long_term_behavior': long_term_behavior,
+            'dominant_magnitude': dominant,
+            'has_oscillations': has_oscillations,
+            'oscillation_period': 2 * np.pi / np.imag(self.eigenvalues[0]) if has_oscillations else None
+        }
+    
+    def simulate_population(self, initial_population: np.ndarray, 
+                          time_steps: int = 50) -> np.ndarray:
+        """
+        Simula la evolución poblacional en el tiempo
+        """
+        if initial_population.shape[0] != self.dimension:
+            raise ValueError(f"La población inicial debe tener dimensión {self.dimension}")
+        
+        population_history = np.zeros((time_steps + 1, self.dimension))
+        population_history[0] = initial_population
+        
+        for t in range(time_steps):
+            population_history[t + 1] = self.transition_matrix @ population_history[t]
+        
+        return population_history
+    
+    def calculate_carrying_capacity(self) -> float:
+        """
+        Calcula la capacidad de carga del sistema urbano
+        """
+        # Modelo logístico simplificado
+        if self.growth_rate > 0:
+            # Estimación basada en recursos disponibles y densidad óptima
+            total_area = 1000  # km² (área urbana total)
+            optimal_density = 5000  # personas/km²
+            carrying_capacity = total_area * optimal_density
+            return carrying_capacity
+        else:
+            return np.inf
+    
+    def sensitivity_analysis(self, parameter: str, 
+                           variation_range: Tuple[float, float],
+                           n_points: int = 20) -> Dict:
+        """
+        Análisis de sensibilidad para parámetros del modelo
+        """
+        original_value = getattr(self.groups[0], parameter)
+        variations = np.linspace(variation_range[0], variation_range[1], n_points)
+        growth_rates = []
+        
+        for variation in variations:
+            # Modificar temporalmente el parámetro
+            for group in self.groups:
+                setattr(group, parameter, variation)
+            
+            # Reconstruir matrices y analizar
+            self._build_matrices()
+            analysis = self.analyze_eigenvalues()
+            growth_rates.append(analysis['growth_rate'])
+        
+        # Restaurar valor original
+        for group in self.groups:
+            setattr(group, parameter, original_value)
+        self._build_matrices()
+        
+        return {
+            'parameter': parameter,
+            'variations': variations,
+            'growth_rates': growth_rates,
+            'sensitivity': np.gradient(growth_rates, variations)
+        }
+
+class PopulationVisualizer:
+    """
+    Clase para visualizar los resultados del modelo poblacional
+    """
+    
+    def __init__(self, model: UrbanPopulationModel):
+        self.model = model
+        self.colors = px.colors.qualitative.Set3
+    
+    def plot_eigenvalue_spectrum(self) -> go.Figure:
+        """
+        Visualiza el espectro de eigenvalores en el plano complejo
+        """
+        eigenvals = self.model.eigenvalues
+        
+        fig = go.Figure()
+        
+        # Eigenvalores
+        fig.add_trace(go.Scatter(
+            x=np.real(eigenvals),
+            y=np.imag(eigenvals),
+            mode='markers',
+            marker=dict(size=10, color='red'),
+            name='Eigenvalores',
+            text=[f'λ_{i+1} = {ev:.3f}' for i, ev in enumerate(eigenvals)],
+            hovertemplate='%{text}<br>Real: %{x:.3f}<br>Imag: %{y:.3f}'
+        ))
+        
+        # Círculo unitario
+        theta = np.linspace(0, 2*np.pi, 100)
+        fig.add_trace(go.Scatter(
+            x=np.cos(theta),
+            y=np.sin(theta),
+            mode='lines',
+            line=dict(dash='dash', color='gray'),
+            name='Círculo unitario',
+            showlegend=True
+        ))
+        
+        fig.update_layout(
+            title='Espectro de Eigenvalores del Sistema Poblacional',
+            xaxis_title='Parte Real',
+            yaxis_title='Parte Imaginaria',
+            showlegend=True,
+            width=600,
+            height=500
+        )
+        
+        return fig
+    
+    def plot_population_simulation(self, initial_pop: np.ndarray, 
+                                 time_steps: int = 50) -> go.Figure:
+        """
+        Visualiza la simulación de la evolución poblacional
+        """
+        population_history = self.model.simulate_population(initial_pop, time_steps)
+        
+        fig = make_subplots(
+            rows=2, cols=2,
+            subplot_titles=('Población Total por Zona', 'Población por Grupo Etario',
+                          'Crecimiento Relativo', 'Distribución Estable'),
+            specs=[[{"secondary_y": False}, {"secondary_y": False}],
+                   [{"secondary_y": False}, {"secondary_y": False}]]
+        )
+        
+        time_points = np.arange(time_steps + 1)
+        
+        # Población por zona
+        for zone in range(self.model.zones):
+            zone_pop = np.sum(population_history[:, zone*self.model.n_groups:(zone+1)*self.model.n_groups], axis=1)
+            fig.add_trace(
+                go.Scatter(x=time_points, y=zone_pop, name=f'Zona {zone+1}',
+                          line=dict(color=self.colors[zone])),
+                row=1, col=1
+            )
+        
+        # Población por grupo etario
+        for group_idx in range(self.model.n_groups):
+            group_pop = np.sum(population_history[:, group_idx::self.model.n_groups], axis=1)
+            fig.add_trace(
+                go.Scatter(x=time_points, y=group_pop, 
+                          name=f'{self.model.groups[group_idx].name}',
+                          line=dict(color=self.colors[group_idx + self.model.zones])),
+                row=1, col=2
+            )
+        
+        # Crecimiento relativo
+        total_pop = np.sum(population_history, axis=1)
+        growth_rate = np.diff(total_pop) / total_pop[:-1]
+        fig.add_trace(
+            go.Scatter(x=time_points[1:], y=growth_rate, name='Tasa de crecimiento',
+                      line=dict(color='red', dash='dash')),
+            row=2, col=1
+        )
+        
+        # Distribución estable
+        if self.model.stable_distribution is not None:
+            stable_by_zone = []
+            for zone in range(self.model.zones):
+                zone_stable = np.sum(self.model.stable_distribution[zone*self.model.n_groups:(zone+1)*self.model.n_groups])
+                stable_by_zone.append(zone_stable)
+            
+            fig.add_trace(
+                go.Bar(x=[f'Zona {i+1}' for i in range(self.model.zones)], 
+                      y=stable_by_zone, name='Distribución estable'),
+                row=2, col=2
+            )
+        
+        fig.update_layout(height=800, showlegend=True, 
+                         title_text="Simulación de Dinámica Poblacional Urbana")
+        
+        return fig
+    
+    def plot_phase_portrait(self, initial_conditions: List[np.ndarray]) -> go.Figure:
+        """
+        Crea un retrato de fase del sistema dinámico
+        """
+        fig = go.Figure()
+        
+        for i, init_cond in enumerate(initial_conditions):
+            trajectory = self.model.simulate_population(init_cond, 30)
+            
+            # Proyección en las dos primeras dimensiones
+            fig.add_trace(go.Scatter(
+                x=trajectory[:, 0],
+                y=trajectory[:, 1],
+                mode='lines+markers',
+                name=f'Trayectoria {i+1}',
+                line=dict(color=self.colors[i % len(self.colors)])
+            ))
+            
+            # Punto inicial
+            fig.add_trace(go.Scatter(
+                x=[trajectory[0, 0]],
+                y=[trajectory[0, 1]],
+                mode='markers',
+                marker=dict(size=10, symbol='circle', color='green'),
+                name=f'Inicio {i+1}',
+                showlegend=False
+            ))
+        
+        # Punto de equilibrio (si existe)
+        if self.model.stable_distribution is not None:
+            fig.add_trace(go.Scatter(
+                x=[self.model.stable_distribution[0]],
+                y=[self.model.stable_distribution[1]],
+                mode='markers',
+                marker=dict(size=15, symbol='star', color='red'),
+                name='Equilibrio estable'
+            ))
+        
+        fig.update_layout(
+            title='Retrato de Fase del Sistema Poblacional',
+            xaxis_title='Población Grupo 1',
+            yaxis_title='Población Grupo 2',
+            showlegend=True
+        )
+        
+        return fig
+    
+    def plot_sensitivity_analysis(self, sensitivity_results: Dict) -> go.Figure:
+        """
+        Visualiza el análisis de sensibilidad
+        """
+        fig = make_subplots(
+            rows=1, cols=2,
+            subplot_titles=('Tasa de Crecimiento vs Parámetro', 'Sensibilidad'),
+        )
+        
+        # Gráfico principal
+        fig.add_trace(
+            go.Scatter(
+                x=sensitivity_results['variations'],
+                y=sensitivity_results['growth_rates'],
+                mode='lines+markers',
+                name='Tasa de crecimiento',
+                line=dict(color='blue')
+            ),
+            row=1, col=1
+        )
+        
+        # Sensibilidad (derivada)
+        fig.add_trace(
+            go.Scatter(
+                x=sensitivity_results['variations'][:-1],
+                y=sensitivity_results['sensitivity'][:-1],
+                mode='lines',
+                name='Sensibilidad',
+                line=dict(color='red')
+            ),
+            row=1, col=2
+        )
+        
+        fig.update_xaxes(title_text=f"Valor del parámetro: {sensitivity_results['parameter']}", row=1, col=1)
+        fig.update_yaxes(title_text="Tasa de crecimiento", row=1, col=1)
+        fig.update_xaxes(title_text=f"Valor del parámetro: {sensitivity_results['parameter']}", row=1, col=2)
+        fig.update_yaxes(title_text="Sensibilidad", row=1, col=2)
+        
+        fig.update_layout(
+            title=f'Análisis de Sensibilidad: {sensitivity_results["parameter"]}',
+            showlegend=True
+        )
+        
+        return fig
+
+def create_example_model() -> UrbanPopulationModel:
+    """
+    Crea un modelo de ejemplo con datos realistas
+    """
+    # Definir grupos poblacionales por edad
+    groups = [
+        PopulationGroup("Jóvenes (0-14)", 25000, 0.02, 0.005, 0.01, (0, 14)),
+        PopulationGroup("Adultos (15-64)", 60000, 0.015, 0.008, 0.02, (15, 64)),
+        PopulationGroup("Adultos Mayores (65+)", 15000, 0.0, 0.025, -0.005, (65, 100))
+    ]
+    
+    # Crear modelo con 3 zonas urbanas
+    model = UrbanPopulationModel(groups, zones=3)
+    
+    return model
+
+def run_complete_analysis():
+    """
+    Ejecuta un análisis completo del modelo poblacional
+    """
+    print("🏙️ ANÁLISIS DE DINÁMICA POBLACIONAL URBANA")
+    print("=" * 50)
+    
+    # Crear modelo
+    model = create_example_model()
+    print(f"Modelo creado con {model.n_groups} grupos y {model.zones} zonas")
+    print(f"Dimensión del espacio vectorial: {model.dimension}")
+    
+    # Análisis de eigenvalores
+    print("\n📊 ANÁLISIS DE EIGENVALORES")
+    print("-" * 30)
+    analysis = model.analyze_eigenvalues()
+    
+    print(f"Eigenvalor dominante: {analysis['dominant_eigenvalue']:.4f}")
+    print(f"Tasa de crecimiento: {analysis['growth_rate']:.4f} ({analysis['growth_rate']*100:.2f}%)")
+    print(f"Tipo de estabilidad: {analysis['stability']['type']}")
+    print(f"Comportamiento a largo plazo: {analysis['stability']['long_term_behavior']}")
+    
+    if analysis['stability']['has_oscillations']:
+        print(f"Período de oscilación: {analysis['stability']['oscillation_period']:.2f} años")
+    
+    # Mostrar eigenvalores principales
+    print("\nEigenvalores principales:")
+    for i, ev in enumerate(analysis['eigenvalues'][:5]):
+        print(f"  λ_{i+1} = {ev:.4f} (|λ| = {abs(ev):.4f})")
+    
+    # Distribución estable
+    print(f"\nDistribución poblacional estable:")
+    stable_by_zone = []
+    for zone in range(model.zones):
+        zone_pop = np.sum(analysis['stable_distribution'][zone*model.n_groups:(zone+1)*model.n_groups])
+        stable_by_zone.append(zone_pop)
+        print(f"  Zona {zone+1}: {zone_pop:.3f} ({zone_pop*100:.1f}%)")
+    
+    # Simulación temporal
+    print("\n🔄 SIMULACIÓN TEMPORAL")
+    print("-" * 25)
+    
+    # Población inicial (distribución uniforme)
+    initial_pop = np.ones(model.dimension) * 10000
+    population_history = model.simulate_population(initial_pop, 50)
+    
+    print(f"Población inicial total: {np.sum(initial_pop):,.0f}")
+    print(f"Población final (t=50): {np.sum(population_history[-1]):,.0f}")
+    print(f"Factor de crecimiento: {np.sum(population_history[-1])/np.sum(initial_pop):.2f}")
+    
+    # Análisis de sensibilidad
+    print("\n📈 ANÁLISIS DE SENSIBILIDAD")
+    print("-" * 30)
+    
+    sensitivity_birth = model.sensitivity_analysis('birth_rate', (0.005, 0.025), 15)
+    sensitivity_death = model.sensitivity_analysis('death_rate', (0.002, 0.020), 15)
+    
+    print("Sensibilidad a tasa de natalidad:")
+    print(f"  Rango analizado: {sensitivity_birth['variations'][0]:.3f} - {sensitivity_birth['variations'][-1]:.3f}")
+    print(f"  Sensibilidad promedio: {np.mean(sensitivity_birth['sensitivity']):.3f}")
+    
+    print("Sensibilidad a tasa de mortalidad:")
+    print(f"  Rango analizado: {sensitivity_death['variations'][0]:.3f} - {sensitivity_death['variations'][-1]:.3f}")
+    print(f"  Sensibilidad promedio: {np.mean(sensitivity_death['sensitivity']):.3f}")
+    
+    # Capacidad de carga
+    carrying_capacity = model.calculate_carrying_capacity()
+    print(f"\nCapacidad de carga estimada: {carrying_capacity:,.0f} habitantes")
+    
+    # Crear visualizaciones
+    print("\n📊 GENERANDO VISUALIZACIONES")
+    print("-" * 35)
+    
+    visualizer = PopulationVisualizer(model)
+    
+    # Espectro de eigenvalores
+    fig_eigenvals = visualizer.plot_eigenvalue_spectrum()
+    fig_eigenvals.show()
+    
+    # Simulación poblacional
+    fig_simulation = visualizer.plot_population_simulation(initial_pop, 50)
+    fig_simulation.show()
+    
+    # Retrato de fase
+    initial_conditions = [
+        np.random.uniform(5000, 15000, model.dimension),
+        np.random.uniform(8000, 12000, model.dimension),
+        np.random.uniform(10000, 20000, model.dimension)
+    ]
+    fig_phase = visualizer.plot_phase_portrait(initial_conditions)
+    fig_phase.show()
+    
+    # Análisis de sensibilidad
+    fig_sensitivity = visualizer.plot_sensitivity_analysis(sensitivity_birth)
+    fig_sensitivity.show()
+    
+    print("\n✅ Análisis completo finalizado")
+    
+    return model, analysis, visualizer
+
+# Función principal para demostración
+def demonstrate_linear_transformations():
+    """
+    Demuestra los conceptos de transformaciones lineales en el contexto poblacional
+    """
+    print("\n🔬 DEMOSTRACIÓN DE TRANSFORMACIONES LINEALES")
+    print("=" * 50)
+    
+    model = create_example_model()
+    
+    # Mostrar la matriz de transición
+    print("Matriz de transición del sistema:")
+    print(f"Dimensión: {model.transition_matrix.shape}")
+    print("Primeras 5x5 entradas:")
+    print(model.transition_matrix[:5, :5])
+    
+    # Demostrar propiedades lineales
+    print("\n🧮 PROPIEDADES DE LINEALIDAD")
+    print("-" * 35)
+    
+    # Vectores de prueba
+    v1 = np.random.uniform(1000, 5000, model.dimension)
+    v2 = np.random.uniform(2000, 6000, model.dimension)
+    a, b = 2.5, 1.8
+    
+    # T(av1 + bv2) = aT(v1) + bT(v2)
+    left_side = model.transition_matrix @ (a * v1 + b * v2)
+    right_side = a * (model.transition_matrix @ v1) + b * (model.transition_matrix @ v2)
+    
+    difference = np.linalg.norm(left_side - right_side)
+    print(f"Verificación de linealidad: ||T(av₁ + bv₂) - aT(v₁) - bT(v₂)|| = {difference:.2e}")
+    print("✅ La transformación es lineal" if difference < 1e-10 else "❌ Error en linealidad")
+    
+    # Espacio vectorial
+    print(f"\nEspacio vectorial R^{model.dimension}:")
+    print(f"  - Cada vector representa la distribución poblacional")
+    print(f"  - Componentes: {model.n_groups} grupos × {model.zones} zonas")
+    print(f"  - Base canónica: {model.dimension} vectores unitarios")
+    
+    # Subespacios invariantes
+    eigenvals, eigenvecs = np.linalg.eig(model.transition_matrix)
+    print(f"\nSubespacios invariantes:")
+    print(f"  - {len(eigenvals)} direcciones propias")
+    print(f"  - Subespacio estable: span del eigenvector dominante")
+    
+    return model
+
+if __name__ == "__main__":
+    # Ejecutar análisis completo
+    model, analysis, visualizer = run_complete_analysis()
+    
+    # Demostrar transformaciones lineales
+    demonstrate_linear_transformations()
+    
+    print("\n🎯 RESUMEN EJECUTIVO")
+    print("=" * 20)
+    print("El modelo de dinámica poblacional urbana utiliza transformaciones lineales para:")
+    print("1. Modelar la evolución temporal de grupos poblacionales")
+    print("2. Analizar la estabilidad del sistema mediante eigenvalores")
+    print("3. Predecir distribuciones poblacionales a largo plazo")
+    print("4. Estudiar la sensibilidad a cambios en parámetros demográficos")
+    print("\nLas transformaciones lineales permiten un análisis matemático riguroso")
+    print("del comportamiento poblacional urbano y sus equilibrios dinámicos.")
