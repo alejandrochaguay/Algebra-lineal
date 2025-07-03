@@ -1,0 +1,273 @@
+-- Script SQL para crear la base de datos del sistema de optimización de rutas de transporte urbano
+-- Base de datos: SQLite
+
+-- Eliminar tablas existentes si existen (para reinicialización limpia)
+DROP TABLE IF EXISTS optimization_results;
+DROP TABLE IF EXISTS route_usage;
+DROP TABLE IF EXISTS routes;
+DROP TABLE IF EXISTS nodes;
+DROP TABLE IF EXISTS system_config;
+
+-- Tabla de configuración del sistema
+CREATE TABLE system_config (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    config_key TEXT UNIQUE NOT NULL,
+    config_value TEXT NOT NULL,
+    description TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Tabla de nodos (estaciones/paradas)
+CREATE TABLE nodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    description TEXT,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    demand REAL DEFAULT 0.0,
+    capacity REAL DEFAULT 100.0,
+    node_type TEXT DEFAULT 'station' CHECK (node_type IN ('station', 'terminal', 'interchange', 'depot')),
+    is_active BOOLEAN DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    
+    -- Restricciones
+    CONSTRAINT chk_coordinates CHECK (x >= 0 AND y >= 0),
+    CONSTRAINT chk_demand CHECK (demand >= 0),
+    CONSTRAINT chk_capacity CHECK (capacity > 0)
+);
+
+-- Tabla de rutas (conexiones entre nodos)
+CREATE TABLE routes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_node INTEGER NOT NULL,
+    to_node INTEGER NOT NULL,
+    route_name TEXT,
+    distance REAL NOT NULL,
+    travel_time REAL DEFAULT 0.0,
+    capacity REAL NOT NULL,
+    cost_per_km REAL NOT NULL,
+    fuel_consumption REAL DEFAULT 0.0,
+    route_type TEXT DEFAULT 'bidirectional' CHECK (route_type IN ('unidirectional', 'bidirectional')),
+    max_speed REAL DEFAULT 50.0,
+    traffic_factor REAL DEFAULT 1.0,
+    is_active BOOLEAN DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    
+    -- Claves foráneas
+    FOREIGN KEY (from_node) REFERENCES nodes (id) ON DELETE CASCADE,
+    FOREIGN KEY (to_node) REFERENCES nodes (id) ON DELETE CASCADE,
+    
+    -- Restricciones
+    CONSTRAINT chk_different_nodes CHECK (from_node != to_node),
+    CONSTRAINT chk_distance CHECK (distance > 0),
+    CONSTRAINT chk_capacity CHECK (capacity > 0),
+    CONSTRAINT chk_cost CHECK (cost_per_km >= 0),
+    CONSTRAINT chk_travel_time CHECK (travel_time >= 0),
+    CONSTRAINT chk_max_speed CHECK (max_speed > 0),
+    CONSTRAINT chk_traffic_factor CHECK (traffic_factor > 0),
+    
+    -- Índice único para evitar rutas duplicadas
+    UNIQUE(from_node, to_node)
+);
+
+-- Tabla de uso de rutas (para análisis histórico)
+CREATE TABLE route_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    route_id INTEGER NOT NULL,
+    usage_date DATE NOT NULL,
+    passenger_count INTEGER DEFAULT 0,
+    vehicle_count INTEGER DEFAULT 0,
+    total_distance REAL DEFAULT 0.0,
+    total_cost REAL DEFAULT 0.0,
+    efficiency_score REAL DEFAULT 0.0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    
+    -- Clave foránea
+    FOREIGN KEY (route_id) REFERENCES routes (id) ON DELETE CASCADE,
+    
+    -- Restricciones
+    CONSTRAINT chk_passenger_count CHECK (passenger_count >= 0),
+    CONSTRAINT chk_vehicle_count CHECK (vehicle_count >= 0),
+    CONSTRAINT chk_total_distance CHECK (total_distance >= 0),
+    CONSTRAINT chk_total_cost CHECK (total_cost >= 0),
+    CONSTRAINT chk_efficiency_score CHECK (efficiency_score >= 0 AND efficiency_score <= 100)
+);
+
+-- Tabla de resultados de optimización
+CREATE TABLE optimization_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    optimization_type TEXT NOT NULL CHECK (optimization_type IN ('shortest_path', 'cheapest_path', 'fleet_distribution', 'multi_objective')),
+    start_node INTEGER,
+    end_node INTEGER,
+    optimal_path TEXT, -- JSON array de nodos
+    total_distance REAL DEFAULT 0.0,
+    total_cost REAL DEFAULT 0.0,
+    total_time REAL DEFAULT 0.0,
+    optimization_parameters TEXT, -- JSON con parámetros usados
+    algorithm_used TEXT DEFAULT 'dijkstra',
+    execution_time REAL DEFAULT 0.0, -- tiempo de ejecución en segundos
+    solution_quality TEXT DEFAULT 'optimal' CHECK (solution_quality IN ('optimal', 'feasible', 'infeasible')),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    
+    -- Claves foráneas
+    FOREIGN KEY (start_node) REFERENCES nodes (id),
+    FOREIGN KEY (end_node) REFERENCES nodes (id),
+    
+    -- Restricciones
+    CONSTRAINT chk_total_distance_opt CHECK (total_distance >= 0),
+    CONSTRAINT chk_total_cost_opt CHECK (total_cost >= 0),
+    CONSTRAINT chk_total_time_opt CHECK (total_time >= 0),
+    CONSTRAINT chk_execution_time CHECK (execution_time >= 0)
+);
+
+-- Crear índices para mejorar el rendimiento
+CREATE INDEX idx_nodes_coordinates ON nodes (x, y);
+CREATE INDEX idx_nodes_active ON nodes (is_active);
+CREATE INDEX idx_nodes_type ON nodes (node_type);
+
+CREATE INDEX idx_routes_from_node ON routes (from_node);
+CREATE INDEX idx_routes_to_node ON routes (to_node);
+CREATE INDEX idx_routes_active ON routes (is_active);
+CREATE INDEX idx_routes_distance ON routes (distance);
+CREATE INDEX idx_routes_cost ON routes (cost_per_km);
+
+CREATE INDEX idx_route_usage_date ON route_usage (usage_date);
+CREATE INDEX idx_route_usage_route ON route_usage (route_id);
+
+CREATE INDEX idx_optimization_type ON optimization_results (optimization_type);
+CREATE INDEX idx_optimization_date ON optimization_results (created_at);
+CREATE INDEX idx_optimization_nodes ON optimization_results (start_node, end_node);
+
+-- Crear vistas útiles para consultas frecuentes
+CREATE VIEW v_active_nodes AS
+SELECT 
+    id,
+    name,
+    description,
+    x,
+    y,
+    demand,
+    capacity,
+    node_type,
+    created_at
+FROM nodes 
+WHERE is_active = 1;
+
+CREATE VIEW v_active_routes AS
+SELECT 
+    r.id,
+    r.route_name,
+    n1.name AS from_node_name,
+    n2.name AS to_node_name,
+    r.from_node,
+    r.to_node,
+    r.distance,
+    r.travel_time,
+    r.capacity,
+    r.cost_per_km,
+    r.route_type,
+    r.max_speed,
+    r.traffic_factor
+FROM routes r
+JOIN nodes n1 ON r.from_node = n1.id
+JOIN nodes n2 ON r.to_node = n2.id
+WHERE r.is_active = 1 AND n1.is_active = 1 AND n2.is_active = 1;
+
+CREATE VIEW v_route_statistics AS
+SELECT 
+    r.id AS route_id,
+    r.route_name,
+    n1.name AS from_node,
+    n2.name AS to_node,
+    r.distance,
+    r.cost_per_km,
+    r.distance * r.cost_per_km AS total_route_cost,
+    COUNT(ru.id) AS usage_count,
+    AVG(ru.passenger_count) AS avg_passengers,
+    SUM(ru.total_distance) AS total_distance_used,
+    SUM(ru.total_cost) AS total_cost_incurred
+FROM routes r
+JOIN nodes n1 ON r.from_node = n1.id
+JOIN nodes n2 ON r.to_node = n2.id
+LEFT JOIN route_usage ru ON r.id = ru.route_id
+WHERE r.is_active = 1
+GROUP BY r.id, r.route_name, n1.name, n2.name, r.distance, r.cost_per_km;
+
+-- Insertar configuración inicial del sistema
+INSERT INTO system_config (config_key, config_value, description) VALUES
+('default_vehicle_capacity', '50', 'Capacidad por defecto de vehículos en pasajeros'),
+('default_fuel_cost', '1.50', 'Costo por litro de combustible'),
+('default_speed_limit', '50', 'Límite de velocidad por defecto en km/h'),
+('optimization_algorithm', 'dijkstra', 'Algoritmo por defecto para optimización'),
+('max_optimization_time', '300', 'Tiempo máximo de optimización en segundos'),
+('traffic_update_interval', '15', 'Intervalo de actualización de tráfico en minutos');
+
+-- Triggers para actualizar timestamps automáticamente
+CREATE TRIGGER update_nodes_timestamp 
+    AFTER UPDATE ON nodes
+    FOR EACH ROW
+BEGIN
+    UPDATE nodes SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER update_routes_timestamp 
+    AFTER UPDATE ON routes
+    FOR EACH ROW
+BEGIN
+    UPDATE routes SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER update_system_config_timestamp 
+    AFTER UPDATE ON system_config
+    FOR EACH ROW
+BEGIN
+    UPDATE system_config SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
+END;
+
+-- Trigger para calcular automáticamente el tiempo de viaje basado en distancia y velocidad
+CREATE TRIGGER calculate_travel_time
+    AFTER INSERT ON routes
+    FOR EACH ROW
+    WHEN NEW.travel_time = 0.0
+BEGIN
+    UPDATE routes 
+    SET travel_time = (NEW.distance / NEW.max_speed) * 60 -- tiempo en minutos
+    WHERE id = NEW.id;
+END;
+
+-- Trigger para validar que no se creen rutas circulares directas
+CREATE TRIGGER prevent_circular_routes
+    BEFORE INSERT ON routes
+    FOR EACH ROW
+    WHEN EXISTS (
+        SELECT 1 FROM routes 
+        WHERE from_node = NEW.to_node 
+        AND to_node = NEW.from_node 
+        AND route_type = 'bidirectional'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Ya existe una ruta bidireccional entre estos nodos');
+END;
+
+-- Comentarios sobre el esquema
+PRAGMA table_info(nodes);
+PRAGMA table_info(routes);
+PRAGMA table_info(route_usage);
+PRAGMA table_info(optimization_results);
+PRAGMA table_info(system_config);
+
+-- Verificar que las tablas se crearon correctamente
+SELECT 'Tablas creadas exitosamente:' AS status;
+SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;
+
+SELECT 'Vistas creadas exitosamente:' AS status;
+SELECT name FROM sqlite_master WHERE type='view' ORDER BY name;
+
+SELECT 'Índices creados exitosamente:' AS status;
+SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%' ORDER BY name;
+
+SELECT 'Triggers creados exitosamente:' AS status;
+SELECT name FROM sqlite_master WHERE type='trigger' ORDER BY name;
