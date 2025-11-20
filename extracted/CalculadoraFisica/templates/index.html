@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Calculadora de Física </title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        .movimiento-section { display: none; }
+        .active { display: block !important; }
+        .formula-box {
+            background: #f8f9fa;
+            border-left: 4px solid #007bff;
+            padding: 15px;
+            margin: 10px 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container mt-4">
+        <h1 class="text-center mb-4">Calculadora de Física</h1>
+
+        <form method="POST" class="card p-4 mb-4 shadow">
+            <div class="row">
+                <div class="col-md-6">
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">Tipo de Movimiento:</label>
+                        <select name="movimiento" id="movimiento" class="form-select" onchange="cambiarMovimiento()">
+                            <option value="mru">Movimiento Rectilíneo Uniforme (MRU)</option>
+                            <option value="mrua">Movimiento Rectilíneo Uniformemente Acelerado (MRUA)</option>
+                            <option value="mcu">Movimiento Circular Uniforme (MCU)</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">Calcular:</label>
+                        <select name="calcular" id="calcular" class="form-select">
+                            <!-- Las opciones se llenan con JavaScript -->
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <!-- SECCIÓN MRU -->
+            <div id="mru-section" class="movimiento-section active">
+                <div class="row">
+                    <div class="col-md-4">
+                        <label class="form-label">Distancia (m):</label>
+                        <input type="number" step="0.01" name="distancia" class="form-control" placeholder="Dejar vacío para calcular">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Velocidad (m/s):</label>
+                        <input type="number" step="0.01" name="velocidad" class="form-control" placeholder="Dejar vacío para calcular">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Tiempo (s):</label>
+                        <input type="number" step="0.01" name="tiempo" class="form-control" placeholder="Dejar vacío para calcular">
+                    </div>
+                </div>
+            </div>
+
+            <!-- SECCIÓN MRUA -->
+            <div id="mrua-section" class="movimiento-section">
+                <div class="row">
+                    <div class="col-md-4">
+                        <label class="form-label">Velocidad Inicial (m/s):</label>
+                        <input type="number" step="0.01" name="velocidad_inicial" class="form-control">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Velocidad Final (m/s):</label>
+                        <input type="number" step="0.01" name="velocidad_final" class="form-control">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Aceleración (m/s²):</label>
+                        <input type="number" step="0.01" name="aceleracion" class="form-control">
+                    </div>
+                </div>
+                <div class="row mt-3">
+                    <div class="col-md-6">
+                        <label class="form-label">Tiempo (s):</label>
+                        <input type="number" step="0.01" name="tiempo_mrua" class="form-control">
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">Distancia (m):</label>
+                        <input type="number" step="0.01" name="distancia_mrua" class="form-control">
+                    </div>
+                </div>
+            </div>
+
+
+            <div id="mcu-section" class="movimiento-section">
+                <div class="row">
+                    <div class="col-md-4">
+                        <label class="form-label">Ángulo θ (rad):</label>
+                        <input type="number" step="0.01" name="theta" class="form-control">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Velocidad Angular ω (rad/s):</label>
+                        <input type="number" step="0.01" name="omega" class="form-control">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Tiempo (s):</label>
+                        <input type="number" step="0.01" name="tiempo_mcu" class="form-control">
+                    </div>
+                </div>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-lg mt-4 w-100">
+                 Calcular
+            </button>
+        </form>
+
+
+        {% if formula_usada %}
+        <div class="alert alert-info">
+            <h5>Fórmula utilizada:</h5>
+            <code class="fs-5">{{ formula_usada }}</code>
+        </div>
+        {% endif %}
+
+        {% if resultado %}
+        <div class="alert alert-success">
+            <h5>Resultado:</h5>
+            <p class="mb-0 fs-5">{{ resultado }}</p>
+        </div>
+        {% endif %}
+
+        {% if grafica %}
+        <div class="card mt-4">
+            <div class="card-body text-center">
+                <h5 class="card-title">Gráfica del Movimiento</h5>
+                <img src="data:image/png;base64,{{ grafica }}" alt="Gráfica" class="img-fluid rounded">
+            </div>
+        </div>
+        {% endif %}
+
+
+        <div class="mt-5">
+            <h3 class="mb-4">Fórmulas Disponibles</h3>
+            <div class="row">
+                <div class="col-md-4">
+                    <div class="card">
+                        <div class="card-header bg-primary text-white">
+                            <h5 class="mb-0">MRU</h5>
+                        </div>
+                        <div class="card-body">
+                            {% for key, formula in FORMULAS.mru.items() %}
+                            <div class="formula-box">
+                                <code>{{ formula }}</code>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="card">
+                        <div class="card-header bg-success text-white">
+                            <h5 class="mb-0">MRUA</h5>
+                        </div>
+                        <div class="card-body">
+                            {% for key, formula in FORMULAS.mrua.items() %}
+                            <div class="formula-box">
+                                <code>{{ formula }}</code>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="card">
+                        <div class="card-header bg-warning text-dark">
+                            <h5 class="mb-0">MCU</h5>
+                        </div>
+                        <div class="card-body">
+                            {% for key, formula in FORMULAS.mcu.items() %}
+                            <div class="formula-box">
+                                <code>{{ formula }}</code>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function cambiarMovimiento() {
+            const movimiento = document.getElementById('movimiento').value;
+
+
+            document.querySelectorAll('.movimiento-section').forEach(section => {
+                section.classList.remove('active');
+            });
+
+
+            document.getElementById(movimiento + '-section').classList.add('active');
+
+
+            actualizarOpcionesCalculo(movimiento);
+        }
+
+        function actualizarOpcionesCalculo(movimiento) {
+            const selectCalcular = document.getElementById('calcular');
+            selectCalcular.innerHTML = '';
+
+            let opciones = [];
+
+            if (movimiento === 'mru') {
+                opciones = [
+                    {value: 'distancia', text: 'Distancia (d)'},
+                    {value: 'velocidad', text: 'Velocidad (v)'},
+                    {value: 'tiempo', text: 'Tiempo (t)'}
+                ];
+            } else if (movimiento === 'mrua') {
+                opciones = [
+                    {value: 'velocidad_final', text: 'Velocidad Final (vf)'},
+                    {value: 'distancia', text: 'Distancia (d)'},
+                    {value: 'aceleracion', text: 'Aceleración (a)'}
+                ];
+            } else if (movimiento === 'mcu') {
+                opciones = [
+                    {value: 'theta', text: 'Ángulo (θ)'},
+                    {value: 'omega', text: 'Velocidad Angular (ω)'},
+                    {value: 'tiempo', text: 'Tiempo (t)'}
+                ];
+            }
+
+            opciones.forEach(opcion => {
+                const option = document.createElement('option');
+                option.value = opcion.value;
+                option.textContent = opcion.text;
+                selectCalcular.appendChild(option);
+            });
+        }
+
+
+        document.addEventListener('DOMContentLoaded', function() {
+            cambiarMovimiento();
+        });
+    </script>
+</body>
+</html>
